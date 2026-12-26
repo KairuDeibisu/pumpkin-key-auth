@@ -3,6 +3,9 @@ build/
 run/
 .gradle/
 
+# The mod has its own repository
+/fabric-mod/
+
 # Local test server and notes
 /server/
 /pumpkin-server
