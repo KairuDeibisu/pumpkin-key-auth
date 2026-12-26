@@ -1,60 +1,79 @@
 # Pumpkin Key Auth
 
-Lets players without a Minecraft account that Mojang can verify join an online-mode Pumpkin server.
-Their client proves who they are with a personal Ed25519 key.
+Join a [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) Minecraft server with a key instead of a Minecraft account.
 
-- `plugin/`: the Pumpkin plugin. It needs a server with the `player-authentication-failed` event
-  (Pumpkin branch [`feat/v0.3-plugin-api`](https://github.com/Pumpkin-MC/Pumpkin/tree/feat/v0.3-plugin-api)).
-- [pumpkin-key-auth-fabric](https://github.com/KairuDeibisu/pumpkin-key-auth-fabric): the client mod for Minecraft 26.4.1, in its own repository.
+Running a server? See [how to install the plugin](SERVER.md).
 
-## Build
+Normally Mojang tells a server who you are. A server with this plugin can also let you in with a **key**.
+Your key comes in two parts, and you only need to remember one rule: **share the public one, never the
+private one.**
 
-```bash
-cd plugin
-cargo build --release --target wasm32-wasip3
-```
+## What are the two keys?
 
-The plugin needs the `wasm32-wasip3` Rust target. Build the server and the plugin from the same Pumpkin
-commit: the server refuses plugins built for a different version of the API. `plugin/Cargo.lock` pins that
-commit, and `cargo update -p pumpkin-plugin-api` moves it to the newest one.
+Imagine you own a magic stamp. Nobody else in the world has one like it.
 
-## Server
+| | It's like... | Who can see it? |
+|---|---|---|
+| **Private key** | The stamp itself | **Only you.** Anyone who has it can pretend to be you. |
+| **Public key** | A picture of the mark your stamp makes | **Everyone.** It's safe to share. |
 
-1. Copy `plugin/target/wasm32-wasip3/release/pumpkin_key_auth.wasm` to `plugins/`.
-2. Start the server and allow the file and HTTP permissions when it asks. Without an interactive console,
-   add this to `pumpkin.toml` instead:
+When you join:
 
-   ```toml
-   [plugins.overrides."pumpkin-key-auth"]
-   allowed_permissions = ["fs.write.data", "http.outbound"]
-   ```
+1. The server gives you a fresh piece of paper.
+2. Your game stamps it with your private key.
+3. The server compares the mark with the picture it has. They match, so it must be you!
 
-Commands: `/keyauth add <name> <key>`, `/keyauth remove <name>`, `/keyauth list`.
+The stamp never leaves your computer. Having the picture doesn't help anyone copy the stamp, and an old
+piece of paper is useless because the server uses a new one every time.
 
-A key is bound to the username it was approved for, so `<name>` must be the player's username. The key is
-rejected with any other username, ignoring upper and lower case. To change the username of a key, run
-`/keyauth add` again with the new one.
+## Set it up (once)
 
-`/keyauth add` also puts the player on the server's whitelist, under the name and UUID they have in the game.
-`/keyauth remove` leaves them there, but their key is no longer accepted. Keys remembered by
-`trust_first_use` are not whitelisted.
+1. **Install the mod.** You need Minecraft 26.4.1 with [Fabric](https://fabricmc.net/use/). Put these in your
+   `mods` folder: the [Key Auth mod](https://github.com/KairuDeibisu/pumpkin-key-auth-fabric), Fabric API, and
+   Mod Menu (optional, but it gives you the buttons used below).
+2. **Start Minecraft and choose a passphrase.** It's the lock on the box you keep your stamp in. Use at least
+   8 characters, and don't reuse a password.
+3. **Write down your 24 words on paper.** They *are* your private key, written as words. They're the only way
+   back in if you forget your passphrase or your computer breaks.
+4. **Join the server.** You'll be kicked the first time. That's normal! The message shows your public key.
+5. **Send that message to an admin.** Once they approve you, join again and you're in.
 
-Players who joined with a key can change their own skin. They see the change after they rejoin:
+From then on, just type your passphrase when Minecraft starts.
 
-- `/skin set <username>`: copy the current skin and cape of a Minecraft account. The server gets them from
-  Mojang, which is what the HTTP permission is for. Minecraft only shows skins signed by Mojang, so a picture
-  or a link does not work.
-- `/skin clear`: go back to the default skin.
+## Good to know
 
-To turn this off for players, deny them the permission `pumpkin-key-auth:command.skin`.
+- **Your name gets a `+`.** `Alice` shows up as `+Alice`, so nobody mixes you up with a Minecraft account.
+- **Your key only works with your username.** If you change your username, ask an admin to approve it again.
+- **Want a skin?** Type `/skin set <username>` to copy the skin of any Minecraft account, or `/skin clear` to
+  remove it. Then leave and join again to see it.
+- **New computer?** Install the mod there, then open Mod Menu → Pumpkin Key Auth → **Enter phrase** and type
+  your 24 words.
 
-`plugins/data/pumpkin-key-auth/config.json`:
+## Stay safe
 
-- `trust_first_use`: remember unknown keys instead of rejecting them. Anyone with the mod can then
-  join, and a banned player can come back with a new key.
-- `name_prefix`: put before every name so nobody can take the name of a Mojang account. A username that is
-  too long with it is cut off in the game.
+- **Never** share your 24 words, your exported key file or your passphrase. A real admin never needs them.
+- An admin only needs your **public key**.
+- Did someone see your 24 words? Tell an admin right away, so they can remove your key.
 
-## Client
+## Something went wrong?
 
-Players need the [Fabric mod](https://github.com/KairuDeibisu/pumpkin-key-auth-fabric). Its README explains how to set up a key.
+| What you see | What to do |
+|---|---|
+| "Your key is not approved yet" | Send the message to an admin. |
+| "Your key belongs to the username ..." | Join with that username, or ask an admin to change it. |
+| "You are not white-listed on this server!" | Ask an admin to run the approve command below again. |
+| "Failed to verify username!" | The mod is missing or your key is locked. Restart Minecraft and type your passphrase. |
+| Forgot your passphrase | On the unlock screen, click **Forgot it? Use your 24 words**. |
+
+## For admins
+
+| Command | What it does |
+|---|---|
+| `/keyauth add <username> <public key>` | Lets the player in and adds them to the whitelist |
+| `/keyauth remove <username>` | Stops their key from working |
+| `/keyauth list` | Shows everyone who is approved |
+
+Before you approve a key, make sure it was really your friend who sent it, for example on a voice call. The
+kick message shows the username that person typed, and anyone can type any name.
+
+To install, build or configure the plugin, see [SERVER.md](SERVER.md).
