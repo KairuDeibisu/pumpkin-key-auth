@@ -1,0 +1,10 @@
+target/
+build/
+run/
+.gradle/
+
+# Local test server and notes
+/server/
+/pumpkin-server
+/PR_DESCRIPTION.md
+/CODERABBIT_REPLY.md
