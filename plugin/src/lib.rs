@@ -1,11 +1,14 @@
 //! Lets offline accounts join an online-mode Pumpkin server with an approved key.
 
 mod auth;
+mod skin;
 mod store;
 
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    time::{Duration, Instant},
 };
 
 use pumpkin_plugin_api::{
@@ -16,15 +19,20 @@ use pumpkin_plugin_api::{
         StringType,
     },
     commands::CommandHandler,
-    events::PlayerAuthenticationFailedEvent,
+    events::{PlayerAuthenticationFailedEvent, PlayerLoginEvent},
     events_wit::{LoginDecision, LoginIdentity, LoginQuery},
+    host::player::PlayerSkin,
     permission::{Permission, PermissionDefault, PermissionLevel},
     register_plugin,
+    scheduler::schedule_delayed_task,
     uuid::Uuid,
 };
 use store::Store;
 
 const PERMISSION: &str = "pumpkin-key-auth:command.keyauth";
+const SKIN_PERMISSION: &str = "pumpkin-key-auth:command.skin";
+/// Mojang limits how often a server may ask.
+const SKIN_COOLDOWN: Duration = Duration::from_secs(10);
 
 type SharedStore = Arc<Mutex<Store>>;
 
@@ -50,7 +58,7 @@ impl Plugin for KeyAuth {
             authors: Vec::new(),
             description: "Lets offline accounts join with an approved key".into(),
             dependencies: Vec::new(),
-            permissions: vec!["fs.write.data".into()],
+            permissions: vec!["fs.write.data".into(), "http.outbound".into()],
         }
     }
 
@@ -64,6 +72,13 @@ impl Plugin for KeyAuth {
 
         context.register_event_handler::<PlayerAuthenticationFailedEvent, _>(
             Login(Arc::clone(&store)),
+            EventPriority::Normal,
+            true,
+        );
+
+        // Blocking, so the skin is there before anyone sees the player.
+        context.register_event_handler::<PlayerLoginEvent, _>(
+            ApplySkin(Arc::clone(&store)),
             EventPriority::Normal,
             true,
         );
@@ -92,6 +107,28 @@ impl Plugin for KeyAuth {
                     .then(CommandNode::argument("name", &word()).execute(handler(Action::Remove))),
             );
         context.register_command(command, PERMISSION.into()).await;
+
+        context.register_permission(&Permission {
+            node: SKIN_PERMISSION.into(),
+            description: "Change your own skin".into(),
+            default: PermissionDefault::Allow,
+            children: Vec::new(),
+        })?;
+        let last_fetch = Arc::default();
+        let handler = |action| SkinCommand {
+            action,
+            store: Arc::clone(&store),
+            last_fetch: Arc::clone(&last_fetch),
+        };
+        let command =
+            Command::new(&["skin".into()], "Change your skin")
+                .then(CommandNode::literal("set").then(
+                    CommandNode::argument("username", &word()).execute(handler(SkinAction::Set)),
+                ))
+                .then(CommandNode::literal("clear").execute(handler(SkinAction::Clear)));
+        context
+            .register_command(command, SKIN_PERMISSION.into())
+            .await;
         Ok(())
     }
 }
@@ -227,6 +264,105 @@ impl CommandHandler for KeyCommand {
         args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
         match self.run(&server, &args) {
+            Ok(message) => {
+                sender.send_message(TextComponent::text(&message));
+                Ok(1)
+            }
+            Err(message) => Err(CommandError::CommandFailed(TextComponent::text(&message))),
+        }
+    }
+}
+
+struct ApplySkin(SharedStore);
+
+impl EventHandler<PlayerLoginEvent> for ApplySkin {
+    async fn handle(&self, _server: Server, event: EventRef<'_, PlayerLoginEvent>) {
+        let Ok(login) = event.get() else { return };
+        let id = login.player.get_id();
+        let store = lock(&self.0);
+        let Some(key) = store.key_of((id.high, id.low)) else {
+            return;
+        };
+        if let Some(skin) = store.skin(&key) {
+            login.player.set_skin(&PlayerSkin {
+                value: skin.value.clone(),
+                signature: Some(skin.signature.clone()),
+            });
+        }
+    }
+}
+
+enum SkinAction {
+    Set,
+    Clear,
+}
+
+struct SkinCommand {
+    action: SkinAction,
+    store: SharedStore,
+    last_fetch: Arc<Mutex<BTreeMap<auth::PublicKey, Instant>>>,
+}
+
+impl SkinCommand {
+    fn run(&self, sender: &CommandSender, args: &ConsumedArgs) -> Result<String> {
+        let id = sender
+            .as_player()
+            .ok_or("Only players have a skin")?
+            .get_id();
+        let key = lock(&self.store)
+            .key_of((id.high, id.low))
+            .ok_or("Only players who joined with a key can change their skin here")?;
+        match self.action {
+            SkinAction::Clear => {
+                lock(&self.store).set_skin(&key, None)?;
+                Ok("Your skin is cleared. Rejoin to see it".into())
+            }
+            SkinAction::Set => {
+                let Arg::Simple(username) = args.get_value("username") else {
+                    return Err("Missing username".into());
+                };
+                if !store::is_username(&username) {
+                    return Err("That is not a Minecraft username".into());
+                }
+                let mut last_fetch = self
+                    .last_fetch
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if last_fetch
+                    .get(&key)
+                    .is_some_and(|last| last.elapsed() < SKIN_COOLDOWN)
+                {
+                    return Err("Wait a few seconds before you change your skin again".into());
+                }
+                last_fetch.insert(key, Instant::now());
+                let store = Arc::clone(&self.store);
+                // The server waits for commands, so it must not wait for Mojang in one.
+                schedule_delayed_task(1, move |server| async move {
+                    let result = skin::fetch(&username).await.and_then(|skin| {
+                        let message =
+                            format!("You have the skin of {}. Rejoin to see it", skin.username);
+                        lock(&store).set_skin(&key, Some(skin))?;
+                        Ok(message)
+                    });
+                    if let Some(player) = server.get_player_by_uuid(id) {
+                        let message = result.unwrap_or_else(|error| error);
+                        player.send_system_message(TextComponent::text(&message), false);
+                    }
+                });
+                Ok("Getting the skin...".into())
+            }
+        }
+    }
+}
+
+impl CommandHandler for SkinCommand {
+    async fn handle(
+        &self,
+        sender: CommandSender,
+        _server: Server,
+        args: ConsumedArgs,
+    ) -> Result<i32, CommandError> {
+        match self.run(&sender, &args) {
             Ok(message) => {
                 sender.send_message(TextComponent::text(&message));
                 Ok(1)

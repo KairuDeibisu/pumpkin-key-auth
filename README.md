@@ -21,12 +21,12 @@ commit, and `cargo update -p pumpkin-plugin-api` moves it to the newest one.
 ## Server
 
 1. Copy `plugin/target/wasm32-wasip3/release/pumpkin_key_auth.wasm` to `plugins/`.
-2. Start the server and allow the file permission when it asks. Without an interactive console,
+2. Start the server and allow the file and HTTP permissions when it asks. Without an interactive console,
    add this to `pumpkin.toml` instead:
 
    ```toml
    [plugins.overrides."pumpkin-key-auth"]
-   allowed_permissions = ["fs.write.data"]
+   allowed_permissions = ["fs.write.data", "http.outbound"]
    ```
 
 Commands: `/keyauth add <name> <key>`, `/keyauth remove <name>`, `/keyauth list`.
@@ -38,6 +38,15 @@ rejected with any other username, ignoring upper and lower case. To change the u
 `/keyauth add` also puts the player on the server's whitelist, under the name and UUID they have in the game.
 `/keyauth remove` leaves them there, but their key is no longer accepted. Keys remembered by
 `trust_first_use` are not whitelisted.
+
+Players who joined with a key can change their own skin. They see the change after they rejoin:
+
+- `/skin set <username>`: copy the current skin and cape of a Minecraft account. The server gets them from
+  Mojang, which is what the HTTP permission is for. Minecraft only shows skins signed by Mojang, so a picture
+  or a link does not work.
+- `/skin clear`: go back to the default skin.
+
+To turn this off for players, deny them the permission `pumpkin-key-auth:command.skin`.
 
 `plugins/data/pumpkin-key-auth/config.json`:
 

@@ -4,7 +4,10 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::auth::{PublicKey, parse_key};
+use crate::{
+    auth::{PublicKey, parse_key, player_uuid},
+    skin::Skin,
+};
 
 const MAX_NAME_LENGTH: usize = 16;
 
@@ -31,6 +34,8 @@ pub struct Store {
     pub config: Config,
     /// Username by lowercase hex key.
     players: BTreeMap<String, String>,
+    /// Chosen skin by lowercase hex key.
+    skins: BTreeMap<String, Skin>,
 }
 
 impl Store {
@@ -51,10 +56,12 @@ impl Store {
             write_json(&config_path, &config)?;
         }
         let players = read_json(&folder.join("players.json"))?;
+        let skins = read_json(&folder.join("skins.json"))?;
         Ok(Self {
             folder,
             config,
             players,
+            skins,
         })
     }
 
@@ -67,6 +74,34 @@ impl Store {
         self.players.get(&hex::encode(key)).map(String::as_str)
     }
 
+    /// The approved key of a player in the game. Players with a Minecraft account have none.
+    pub fn key_of(&self, player: (u64, u64)) -> Option<PublicKey> {
+        self.players
+            .keys()
+            .filter_map(|key| parse_key(key))
+            .find(|key| player_uuid(key) == player)
+    }
+
+    pub fn skin(&self, key: &PublicKey) -> Option<&Skin> {
+        self.skins.get(&hex::encode(key))
+    }
+
+    /// `None` goes back to the default skin.
+    pub fn set_skin(&mut self, key: &PublicKey, skin: Option<Skin>) -> Result<(), String> {
+        let key = hex::encode(key);
+        if !self.players.contains_key(&key) {
+            return Err("Your key is not approved".into());
+        }
+        let mut skins = self.skins.clone();
+        match skin {
+            Some(skin) => skins.insert(key, skin),
+            None => skins.remove(&key),
+        };
+        write_json(&self.folder.join("skins.json"), &skins)?;
+        self.skins = skins;
+        Ok(())
+    }
+
     /// The name in the game: the prefix and the username, cut to the length Minecraft allows.
     pub fn game_name(&self, username: &str) -> String {
         let prefix = &self.config.name_prefix;
@@ -76,7 +111,7 @@ impl Store {
 
     pub fn add(&mut self, name: &str, key: &str) -> Result<(), String> {
         let key = hex::encode(parse_key(key).ok_or("That is not a valid public key")?);
-        if name.is_empty() || name.len() > MAX_NAME_LENGTH || !name.chars().all(is_name_char) {
+        if !is_username(name) {
             return Err(format!(
                 "Names need 1 to {MAX_NAME_LENGTH} letters, digits or underscores"
             ));
@@ -108,6 +143,10 @@ impl Store {
         self.players = players;
         Ok(())
     }
+}
+
+pub fn is_username(name: &str) -> bool {
+    (1..=MAX_NAME_LENGTH).contains(&name.len()) && name.chars().all(is_name_char)
 }
 
 const fn is_name_char(c: char) -> bool {
