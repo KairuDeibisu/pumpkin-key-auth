@@ -133,23 +133,42 @@ impl Login {
     ) -> Result<LoginIdentity> {
         let key = auth::verify(answer, server_hash).ok_or("Your key could not be verified")?;
         let mut store = lock(&self.0);
-        if store.player_name(&key).is_none() {
+        if store.username(&key).is_none() {
             let key = hex::encode(key);
             if !store.config.trust_first_use {
                 tracing::info!("{claimed_name} tried to join with the unapproved key {key}");
                 return Err(format!(
-                    "Your key is not approved yet. Ask an admin to run:\n/keyauth add <name> {key}"
+                    "Your key is not approved yet. Ask an admin to run:\n/keyauth add {claimed_name} {key}"
                 ));
             }
             store.add(claimed_name, &key)?;
             tracing::info!("Remembered the key {key} for {claimed_name}");
         }
-        let name = store.player_name(&key).ok_or("Your key is not approved")?;
+        let username = store.username(&key).ok_or("Your key is not approved")?;
+        // Minecraft usernames ignore case.
+        if !username.eq_ignore_ascii_case(claimed_name) {
+            tracing::info!("{claimed_name} tried to join with the key of {username}");
+            return Err(format!(
+                "Your key belongs to the username {username}. Join with that username"
+            ));
+        }
+        let name = store.game_name(username);
         let (high, low) = auth::player_uuid(&key);
         Ok(LoginIdentity {
             id: Uuid { high, low },
             name,
         })
+    }
+}
+
+/// `/whitelist add` cannot do this before the player's first join: Mojang does not know the name.
+fn whitelist(server: &Server, game_name: &str, key: &auth::PublicKey) {
+    let (high, low) = auth::player_uuid(key);
+    let whitelist = server.get_whitelist_manager();
+    // An entry from before the key was bound to another username has the old name.
+    let _ = whitelist.remove_player(Uuid { high, low });
+    if !whitelist.add_player(game_name, Uuid { high, low }) {
+        tracing::warn!("{game_name} was not added to the whitelist");
     }
 }
 
@@ -165,7 +184,7 @@ struct KeyCommand {
 }
 
 impl KeyCommand {
-    fn run(&self, args: &ConsumedArgs) -> Result<String> {
+    fn run(&self, server: &Server, args: &ConsumedArgs) -> Result<String> {
         let word = |name: &str| match args.get_value(name) {
             Arg::Simple(value) => Ok(value),
             _ => Err(format!("Missing {name}")),
@@ -185,8 +204,11 @@ impl KeyCommand {
             }
             Action::Add => {
                 let name = word("name")?;
-                store.add(&name, &word("key")?)?;
-                Ok(format!("{}{name} can join now", store.config.name_prefix))
+                let key = auth::parse_key(&word("key")?).ok_or("That is not a valid public key")?;
+                store.add(&name, &hex::encode(key))?;
+                let game_name = store.game_name(&name);
+                whitelist(server, &game_name, &key);
+                Ok(format!("{name} can join now as {game_name}"))
             }
             Action::Remove => {
                 let name = word("name")?;
@@ -201,10 +223,10 @@ impl CommandHandler for KeyCommand {
     async fn handle(
         &self,
         sender: CommandSender,
-        _server: Server,
+        server: Server,
         args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
-        match self.run(&args) {
+        match self.run(&server, &args) {
             Ok(message) => {
                 sender.send_message(TextComponent::text(&message));
                 Ok(1)

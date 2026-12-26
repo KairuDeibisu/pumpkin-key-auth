@@ -1,4 +1,4 @@
-//! Which keys may join, and under which name.
+//! Which keys may join, and the username each one is bound to.
 
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
@@ -29,7 +29,7 @@ impl Default for Config {
 pub struct Store {
     folder: PathBuf,
     pub config: Config,
-    /// Name without prefix by lowercase hex key.
+    /// Username by lowercase hex key.
     players: BTreeMap<String, String>,
 }
 
@@ -43,6 +43,9 @@ impl Store {
             || !config.name_prefix.chars().all(|c| c.is_ascii_graphic())
         {
             return Err("name_prefix needs a symbol that Minecraft names cannot contain".into());
+        }
+        if config.name_prefix.len() >= MAX_NAME_LENGTH {
+            return Err("name_prefix leaves no room for a name".into());
         }
         if !config_path.exists() {
             write_json(&config_path, &config)?;
@@ -59,25 +62,30 @@ impl Store {
         self.players.iter()
     }
 
-    /// The in-game name of an approved key.
-    pub fn player_name(&self, key: &PublicKey) -> Option<String> {
-        let name = self.players.get(&hex::encode(key))?;
-        Some(format!("{}{name}", self.config.name_prefix))
+    /// The username an approved key is bound to.
+    pub fn username(&self, key: &PublicKey) -> Option<&str> {
+        self.players.get(&hex::encode(key)).map(String::as_str)
+    }
+
+    /// The name in the game: the prefix and the username, cut to the length Minecraft allows.
+    pub fn game_name(&self, username: &str) -> String {
+        let prefix = &self.config.name_prefix;
+        let room = MAX_NAME_LENGTH.saturating_sub(prefix.len());
+        prefix.chars().chain(username.chars().take(room)).collect()
     }
 
     pub fn add(&mut self, name: &str, key: &str) -> Result<(), String> {
         let key = hex::encode(parse_key(key).ok_or("That is not a valid public key")?);
-        let max = MAX_NAME_LENGTH.saturating_sub(self.config.name_prefix.len());
-        if name.is_empty() || name.len() > max || !name.chars().all(is_name_char) {
+        if name.is_empty() || name.len() > MAX_NAME_LENGTH || !name.chars().all(is_name_char) {
             return Err(format!(
-                "Names need 1 to {max} letters, digits or underscores"
+                "Names need 1 to {MAX_NAME_LENGTH} letters, digits or underscores"
             ));
         }
-        if self
-            .players
-            .iter()
-            .any(|(other, taken)| *other != key && taken.eq_ignore_ascii_case(name))
-        {
+        // Long usernames can differ only in the part that is cut off.
+        let game_name = self.game_name(name);
+        if self.players.iter().any(|(other, taken)| {
+            *other != key && self.game_name(taken).eq_ignore_ascii_case(&game_name)
+        }) {
             return Err(format!("The name {name} belongs to another key"));
         }
         let mut players = self.players.clone();
@@ -123,4 +131,30 @@ fn write_json<T: Serialize>(path: &PathBuf, value: &T) -> Result<(), String> {
     fs::write(&temporary, text)
         .and_then(|()| fs::rename(&temporary, path))
         .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+
+    #[test]
+    fn long_usernames_keep_their_binding_and_never_share_a_game_name() {
+        let folder = std::env::temp_dir().join(format!("key-auth-test-{}", std::process::id()));
+        let mut store = Store::load(folder.clone()).unwrap();
+        let keys = [1, 2].map(|seed| {
+            SigningKey::from_bytes(&[seed; 32])
+                .verifying_key()
+                .to_bytes()
+        });
+        let [first, second] = keys.map(hex::encode);
+
+        store.add("Sixteen_Letters1", &first).unwrap();
+        assert_eq!(store.username(&keys[0]), Some("Sixteen_Letters1"));
+        assert_eq!(store.game_name("Sixteen_Letters1"), "+Sixteen_Letters");
+        assert!(store.add("sixteen_letters2", &second).is_err());
+        assert!(store.add("Seventeen_Letters", &second).is_err());
+        assert_eq!(store.username(&keys[1]), None);
+        fs::remove_dir_all(folder).unwrap();
+    }
 }

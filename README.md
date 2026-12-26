@@ -31,11 +31,20 @@ commit, and `cargo update -p pumpkin-plugin-api` moves it to the newest one.
 
 Commands: `/keyauth add <name> <key>`, `/keyauth remove <name>`, `/keyauth list`.
 
+A key is bound to the username it was approved for, so `<name>` must be the player's username. The key is
+rejected with any other username, ignoring upper and lower case. To change the username of a key, run
+`/keyauth add` again with the new one.
+
+`/keyauth add` also puts the player on the server's whitelist, under the name and UUID they have in the game.
+`/keyauth remove` leaves them there, but their key is no longer accepted. Keys remembered by
+`trust_first_use` are not whitelisted.
+
 `plugins/data/pumpkin-key-auth/config.json`:
 
 - `trust_first_use`: remember unknown keys instead of rejecting them. Anyone with the mod can then
   join, and a banned player can come back with a new key.
-- `name_prefix`: put before every name so nobody can take the name of a Mojang account.
+- `name_prefix`: put before every name so nobody can take the name of a Mojang account. A username that is
+  too long with it is cut off in the game.
 
 ## Client
 
