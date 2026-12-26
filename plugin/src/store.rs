@@ -109,8 +109,8 @@ impl Store {
         prefix.chars().chain(username.chars().take(room)).collect()
     }
 
-    pub fn add(&mut self, name: &str, key: &str) -> Result<(), String> {
-        let key = hex::encode(parse_key(key).ok_or("That is not a valid public key")?);
+    /// Whether the key is already bound to this username. Fails when it cannot be.
+    pub fn check(&self, name: &str, key: &PublicKey) -> Result<bool, String> {
         if !is_username(name) {
             return Err(format!(
                 "Names need 1 to {MAX_NAME_LENGTH} letters, digits or underscores"
@@ -118,13 +118,20 @@ impl Store {
         }
         // Long usernames can differ only in the part that is cut off.
         let game_name = self.game_name(name);
+        let bound = self.username(key);
+        let key = hex::encode(key);
         if self.players.iter().any(|(other, taken)| {
             *other != key && self.game_name(taken).eq_ignore_ascii_case(&game_name)
         }) {
             return Err(format!("The name {name} belongs to another key"));
         }
+        Ok(bound.is_some_and(|bound| bound.eq_ignore_ascii_case(name)))
+    }
+
+    pub fn add(&mut self, name: &str, key: &PublicKey) -> Result<(), String> {
+        self.check(name, key)?;
         let mut players = self.players.clone();
-        players.insert(key, name.to_string());
+        players.insert(hex::encode(key), name.to_string());
         self.replace(players)
     }
 
@@ -186,13 +193,16 @@ mod tests {
                 .verifying_key()
                 .to_bytes()
         });
-        let [first, second] = keys.map(hex::encode);
+        let [first, second] = &keys;
 
-        store.add("Sixteen_Letters1", &first).unwrap();
+        assert_eq!(store.check("Sixteen_Letters1", first), Ok(false));
+        store.add("Sixteen_Letters1", first).unwrap();
         assert_eq!(store.username(&keys[0]), Some("Sixteen_Letters1"));
         assert_eq!(store.game_name("Sixteen_Letters1"), "+Sixteen_Letters");
-        assert!(store.add("sixteen_letters2", &second).is_err());
-        assert!(store.add("Seventeen_Letters", &second).is_err());
+        assert_eq!(store.check("SIXTEEN_letters1", first), Ok(true));
+        assert_eq!(store.check("Renamed", first), Ok(false));
+        assert!(store.add("sixteen_letters2", second).is_err());
+        assert!(store.add("Seventeen_Letters", second).is_err());
         assert_eq!(store.username(&keys[1]), None);
         fs::remove_dir_all(folder).unwrap();
     }

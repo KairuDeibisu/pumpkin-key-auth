@@ -1,6 +1,7 @@
 //! Lets offline accounts join an online-mode Pumpkin server with an approved key.
 
 mod auth;
+mod mojang;
 mod skin;
 mod store;
 
@@ -148,7 +149,10 @@ impl EventHandler<PlayerAuthenticationFailedEvent> for Login {
             Some(answer) if answer.channel == auth::CHANNEL => {
                 // Without the mod there is no data, and the usual message stays.
                 let Some(data) = &answer.data else { return };
-                match self.decide(&login.player_name, data, &login.server_hash) {
+                match self
+                    .decide(&login.player_name, data, &login.server_hash)
+                    .await
+                {
                     Ok(identity) => login.decision = LoginDecision::Accept(identity),
                     Err(message) => login.kick_message = TextComponent::text(&message),
                 }
@@ -162,25 +166,31 @@ impl EventHandler<PlayerAuthenticationFailedEvent> for Login {
 }
 
 impl Login {
-    fn decide(
+    async fn decide(
         &self,
         claimed_name: &str,
         answer: &[u8],
         server_hash: &str,
     ) -> Result<LoginIdentity> {
         let key = auth::verify(answer, server_hash).ok_or("Your key could not be verified")?;
-        let mut store = lock(&self.0);
-        if store.username(&key).is_none() {
-            let key = hex::encode(key);
-            if !store.config.trust_first_use {
-                tracing::info!("{claimed_name} tried to join with the unapproved key {key}");
+        let (is_new, trust_first_use) = {
+            let store = lock(&self.0);
+            (store.username(&key).is_none(), store.config.trust_first_use)
+        };
+        if is_new {
+            let key_text = hex::encode(key);
+            if !trust_first_use {
+                tracing::info!("{claimed_name} tried to join with the unapproved key {key_text}");
                 return Err(format!(
-                    "Your key is not approved yet. Ask an admin to run:\n/keyauth add {claimed_name} {key}"
+                    "Your key is not approved yet. Ask an admin to run:\n/keyauth add {claimed_name} {key_text}"
                 ));
             }
-            store.add(claimed_name, &key)?;
-            tracing::info!("Remembered the key {key} for {claimed_name}");
+            lock(&self.0).check(claimed_name, &key)?;
+            mojang::check_name_is_free(claimed_name).await?;
+            lock(&self.0).add(claimed_name, &key)?;
+            tracing::info!("Remembered the key {key_text} for {claimed_name}");
         }
+        let store = lock(&self.0);
         let username = store.username(&key).ok_or("Your key is not approved")?;
         // Minecraft usernames ignore case.
         if !username.eq_ignore_ascii_case(claimed_name) {
@@ -209,6 +219,31 @@ fn whitelist(server: &Server, game_name: &str, key: &auth::PublicKey) {
     }
 }
 
+fn approve(
+    server: &Server,
+    store: &SharedStore,
+    name: &str,
+    key: &auth::PublicKey,
+) -> Result<String> {
+    let mut store = lock(store);
+    store.add(name, key)?;
+    let game_name = store.game_name(name);
+    whitelist(server, &game_name, key);
+    Ok(format!("{name} can join now as {game_name}"))
+}
+
+/// Answers a command that has already returned. The console reads the log.
+fn reply(server: &Server, player: Option<Uuid>, message: &str) {
+    match player {
+        Some(id) => {
+            if let Some(player) = server.get_player_by_uuid(id) {
+                player.send_system_message(TextComponent::text(message), false);
+            }
+        }
+        None => tracing::info!("{message}"),
+    }
+}
+
 enum Action {
     List,
     Add,
@@ -221,15 +256,14 @@ struct KeyCommand {
 }
 
 impl KeyCommand {
-    fn run(&self, server: &Server, args: &ConsumedArgs) -> Result<String> {
+    fn run(&self, sender: &CommandSender, server: &Server, args: &ConsumedArgs) -> Result<String> {
         let word = |name: &str| match args.get_value(name) {
             Arg::Simple(value) => Ok(value),
             _ => Err(format!("Missing {name}")),
         };
-        let mut store = lock(&self.store);
         match self.action {
             Action::List => {
-                let players: Vec<_> = store
+                let players: Vec<_> = lock(&self.store)
                     .players()
                     .map(|(key, name)| format!("{name}: {key}"))
                     .collect();
@@ -242,14 +276,24 @@ impl KeyCommand {
             Action::Add => {
                 let name = word("name")?;
                 let key = auth::parse_key(&word("key")?).ok_or("That is not a valid public key")?;
-                store.add(&name, &hex::encode(key))?;
-                let game_name = store.game_name(&name);
-                whitelist(server, &game_name, &key);
-                Ok(format!("{name} can join now as {game_name}"))
+                let already_bound = lock(&self.store).check(&name, &key)?;
+                if already_bound {
+                    return approve(server, &self.store, &name, &key);
+                }
+                let store = Arc::clone(&self.store);
+                let player = sender.as_player().map(|player| player.get_id());
+                // The server waits for commands, so it must not wait for Mojang in one.
+                schedule_delayed_task(1, move |server| async move {
+                    let result = mojang::check_name_is_free(&name)
+                        .await
+                        .and_then(|()| approve(&server, &store, &name, &key));
+                    reply(&server, player, &result.unwrap_or_else(|error| error));
+                });
+                Ok("Checking the username with Mojang...".into())
             }
             Action::Remove => {
                 let name = word("name")?;
-                store.remove(&name)?;
+                lock(&self.store).remove(&name)?;
                 Ok(format!("{name} can no longer join"))
             }
         }
@@ -263,7 +307,7 @@ impl CommandHandler for KeyCommand {
         server: Server,
         args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
-        match self.run(&server, &args) {
+        match self.run(&sender, &server, &args) {
             Ok(message) => {
                 sender.send_message(TextComponent::text(&message));
                 Ok(1)
@@ -344,10 +388,7 @@ impl SkinCommand {
                         lock(&store).set_skin(&key, Some(skin))?;
                         Ok(message)
                     });
-                    if let Some(player) = server.get_player_by_uuid(id) {
-                        let message = result.unwrap_or_else(|error| error);
-                        player.send_system_message(TextComponent::text(&message), false);
-                    }
+                    reply(&server, Some(id), &result.unwrap_or_else(|error| error));
                 });
                 Ok("Getting the skin...".into())
             }

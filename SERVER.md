@@ -37,6 +37,11 @@ A key is bound to the username it was approved for, so `<name>` must be the play
 rejected with any other username, ignoring upper and lower case. To change the username of a key, run
 `/keyauth add` again with the new one.
 
+A username that belongs to a Minecraft account cannot be approved: the plugin asks Mojang first, and
+approves nobody new while Mojang cannot be reached. This is only checked when a key is approved for a
+username the first time, so a player keeps their name if someone registers it later. After `/keyauth remove`
+it is checked again.
+
 `/keyauth add` also puts the player on the server's whitelist, under the name and UUID they have in the game.
 `/keyauth remove` leaves them there, but their key is no longer accepted. Keys remembered by
 `trust_first_use` are not whitelisted.

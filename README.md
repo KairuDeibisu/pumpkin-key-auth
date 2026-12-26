@@ -44,6 +44,8 @@ From then on, just type your passphrase when Minecraft starts.
 
 - **Your name gets a `+`.** `Alice` shows up as `+Alice`, so nobody mixes you up with a Minecraft account.
 - **Your key only works with your username.** If you change your username, ask an admin to approve it again.
+- **Pick a username nobody owns.** You can't use the name of a real Minecraft account. If someone buys
+  your name later, you still keep it here.
 - **Want a skin?** Type `/skin set <username>` to copy the skin of any Minecraft account, or `/skin clear` to
   remove it. Then leave and join again to see it.
 - **New computer?** Install the mod there, then open Mod Menu → Pumpkin Key Auth → **Enter phrase** and type
@@ -61,6 +63,7 @@ From then on, just type your passphrase when Minecraft starts.
 |---|---|
 | "Your key is not approved yet" | Send the message to an admin. |
 | "Your key belongs to the username ..." | Join with that username, or ask an admin to change it. |
+| "The username ... belongs to a Minecraft account" | Pick another username, then ask an admin to approve that one. |
 | "You are not white-listed on this server!" | Ask an admin to run the approve command below again. |
 | "Failed to verify username!" | The mod is missing or your key is locked. Restart Minecraft and type your passphrase. |
 | Forgot your passphrase | On the unlock screen, click **Forgot it? Use your 24 words**. |
