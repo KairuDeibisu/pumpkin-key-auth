@@ -1,17 +1,18 @@
-Pumpkin Key Auth
+# Pumpkin Key Auth
 
-Key-based two-factor authentication for "Pumpkin" (https://github.com/Pumpkin-MC/Pumpkin) Minecraft servers, with support for primary authentication of offline accounts.
+Key-based two-factor authentication for [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) Minecraft servers, with support for primary authentication of offline accounts.
 
-Running a server? See "how to install the plugin" (SERVER.md).
+Running a server? See [how to install the plugin](SERVER.md).
 
-«[!IMPORTANT]
-Two-factor authentication for Minecraft accounts is planned for a future update. Currently, key-based authentication is available for offline players.»
+> [!IMPORTANT]
+> Two-factor authentication for Minecraft accounts is planned for a future update.
+> Currently, key-based authentication is available for offline players.
 
-Normally Mojang tells a server who you are. Pumpkin Key Auth adds another way to prove your identity using a key.
+Normally Mojang tells a server who you are. Pumpkin Key Auth adds another way to prove your identity using a **key**.
 
-Your key comes in two parts, and you only need to remember one rule: share the public one, never the private one.
+Your key comes in two parts, and you only need to remember one rule: **share the public one, never the private one.**
 
-What it doesn't do
+## What it doesn't do
 
 Offline account support operates on the same principle as a standard offline-mode Minecraft server, but adds cryptographic authentication instead of trusting a player's username alone.
 
